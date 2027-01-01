@@ -1,5 +1,5 @@
 ;;; cl-flsave.lisp
-;;; Time-stamp: <2023-03-27 23:34:55 minilolh>
+;;; Time-stamp: <2023-04-13 01:15:23 minilolh>
 
 ;;; Commentary:
 ;;; The code here deals with saving certain files in a directory into
@@ -26,16 +26,23 @@ If :name-only is nil, return absolute namestrings; if t, return file-name only."
     (mapcar func files)))
 
 (defun init-tar ()
-  "Create the initial tar file with the three index files stored at the beginning:
+  "Create the initial txt tar file with the three index files stored at the beginning:
 - `saved'
 - `used'
-- `hosts'"
-  (eval `(uiop:run-program '("touch" ,@*txt-files-names*)))
-  (eval `(uiop:run-program '("tar" "-cf" ,*tarfile-name*
+- `hosts'
+and the initial tar file of the files themselves."
+  (eval `(uiop:run-program '("touch" ,@*txt-files-names-u*)))
+  (update-txt-tar)
+  (unless (uiop:file-exists-p *tarfile*)
+    (eval `(uiop:run-program '("touch" ,*tarfile-name*)))))
+
+(defun update-txt-tar ()
+  (eval `(uiop:run-program '("tar" "-cf" ,*temp-txt-tarfile-name*
                              "--strip-components=7"
-                             "-C ",(uiop:unix-namestring *u*)
-                             ,@*txt-files-names*)))
-  (eval `(uiop:run-program '("rm" ,@*txt-files-names*))))
+                             ,@*txt-files-names-u*)))
+  (uiop:rename-file-overwriting-target *temp-txt-tarfile-name*
+                                       *txt-tarfile-name*)
+  (mapc #'uiop:delete-file-if-exists *txt-files-names-u*))
 
 (defun tar-list ()
   "Start an asynchronous tar process to list all of the files onto a stream."
@@ -51,12 +58,12 @@ beginning."
   (unless (uiop:file-exists-p *tarfile*)
     (init-tar)
     (return-from next-num 0))
-  (1+ (values
-       (parse-integer
-        (uiop:run-program '("tail" "-n" "1")
-			  :input (uiop:process-info-output (tar-list))
-			  :output :string)
-        :end 6))))
+  (let ((l (uiop:run-program '("tail" "-n" "1")
+                             :input (uiop:process-info-output (tar-list))
+                             :output :string)))
+    (when (string= l "") ; when *tarfile* exists but is empty
+      (return-from next-num 0))
+    (parse-integer l :end 6)))
 
 (defun dedup-files (&key (dir *downloads*) (type *jpg*) (v nil))
   "Remove duplicate files from a directory using lolh-utils:filesz."
