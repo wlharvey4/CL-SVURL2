@@ -1,0 +1,248 @@
+#+TITLE: CL-SVURL2
+#+SUBTITLE: Saving URLs and photos
+#+Time-stamp: <2026-12-31 19:20:31 claude>
+#+LANGUAGE: en
+#+OPTIONS: H:3 num:t toc:t author:nil ^:nil
+#+TEXINFO_FILENAME: cl-svurl2.info
+#+TEXINFO_DIR_CATEGORY: Common Lisp
+#+TEXINFO_DIR_NAME: CL-SVURL2: (cl-svurl2)
+#+TEXINFO_DIR_DESC: Saving URLs and photos.
+
+CL-SVURL2 is a small Common Lisp system that does two jobs:
+
+- it keeps lists of URLs: those to come back to later, and those whose
+  photo has already been downloaded;
+- it moves the photos in a folder into one tar file, numbered in order,
+  without duplicates.
+
+* Getting started
+#+CINDEX: getting started
+
+** Load it
+#+CINDEX: loading
+#+CINDEX: Quicklisp
+
+In Emacs, start SLY with =M-x sly= and enter:
+
+#+begin_src lisp
+(ql:quickload "cl-svurl2")
+#+end_src
+
+Quicklisp finds the system through links in its =local-projects= folder:
+one to this project, and one to =Lisp-Data-Structures=, which holds the
+=lolh-utils= system that CL-SVURL2 uses.
+
+If Quicklisp says the system is not found, check those two links, then
+enter =(ql:register-local-projects)= and try again.
+
+** A typical session
+#+CINDEX: typical session
+
+1. Save a page to come back to:
+   : (cl-svurl:svurl "https://example.com/photos/12")
+2. Later, before downloading its photo, check that you do not have it:
+   : (cl-svurl:url-status "https://example.com/photos/12")
+   The answer =:SAVED= means it is waiting; =:USED= means you already
+   have the photo.
+3. Download the photo to =~/Downloads=, and record that you did:
+   : (cl-svurl:used-url "https://example.com/photos/12")
+4. When you have finished downloading, move the photos into the tar file:
+   : (cl-svurl:flsave :v t)
+
+Step 4 does not do step 3 for you.  Nothing in a downloaded photo says
+which URL it came from.
+
+* The URL lists
+#+CINDEX: URL lists
+
+There are three lists:
+
+- saved :: URLs to come back to later.
+- used :: URLs whose photo has been downloaded and saved.  The list
+  prevents downloading the same photo twice.
+- hosts :: every host seen, once each, for reference.
+
+** How URLs are compared
+#+CINDEX: matching
+#+CINDEX: duplicates, URLs
+
+A URL is stored in full, including anything after a =?=, and two URLs
+match only when they are exactly the same.  The same photo at two
+slightly different addresses therefore counts as two.
+
+Spaces around a URL are removed.  A URL must be complete, starting with
+=http://= or =https://=; anything else signals an error.
+
+** svurl: save a URL for later
+#+FINDEX: svurl
+#+CINDEX: saving a URL
+
+: (cl-svurl:svurl URL)
+
+Adds the URL to the saved list and its host to the hosts list, unless
+the URL is already in the saved or used list.  It returns:
+
+- =:ADDED= :: the URL was added.
+- =:SAVED= :: it was already saved; nothing changed.
+- =:USED= :: its photo was already downloaded; nothing changed.
+
+** used-url: record a downloaded photo
+#+FINDEX: used-url
+#+CINDEX: marking a URL as used
+
+: (cl-svurl:used-url URL)
+
+Adds the URL to the used list, removes it from the saved list if it is
+there, and adds its host to the hosts list.  The URL does not have to be
+saved first.  It returns:
+
+- =:ADDED= :: the URL was added to the used list.
+- =:USED= :: it was already there.
+
+** url-status: look up a URL
+#+FINDEX: url-status
+#+CINDEX: looking up a URL
+
+: (cl-svurl:url-status URL)
+
+Returns =:SAVED=, =:USED= or =NIL=, and changes nothing.
+
+** Reading and correcting a list
+#+FINDEX: read-lines
+#+FINDEX: add-url-maybe
+#+FINDEX: remove-url-maybe
+#+FINDEX: search-url
+#+CINDEX: removing a URL
+#+CINDEX: listing URLs
+
+These functions are internal, so their names take two colons.  The list
+is named ="saved"=, ="used"= or ="hosts"=.
+
+Show a list:
+: (cl-svurl::read-lines "saved")
+
+Remove a URL that was saved by mistake:
+: (cl-svurl::remove-url-maybe :file "saved" :url "https://example.com/photos/12")
+
+Add a URL if it is not there yet:
+: (cl-svurl::add-url-maybe :file "used" :url "https://example.com/photos/12")
+
+Find the position of a URL, counting from 0:
+: (cl-svurl::search-url :file "saved" :url "https://example.com/photos/12")
+
+* Saving photos
+#+CINDEX: photos
+
+** flsave: move photos into the tar file
+#+FINDEX: flsave
+#+CINDEX: archiving photos
+
+: (cl-svurl:flsave &key dir type v)
+
+- =:dir= :: the folder to take photos from; normally =~/Downloads=.
+- =:type= :: which files to take; normally ="*.jpg"=.
+- =:v= :: with =t=, describe each step as it happens.
+
+It returns the number of photos saved.
+
+Save the photos in another folder:
+: (cl-svurl:flsave :dir "/Users/me/Pictures/New/")
+
+Save files with a different ending:
+: (cl-svurl:flsave :type "*.jpeg")
+
+Capital letters matter: ="*.jpg"= does not match =PHOTO.JPG=.
+
+** What it does, in order
+#+CINDEX: duplicates, photos
+#+CINDEX: numbering
+
+1. Deletes exact duplicates, keeping one of each.  Two photos are
+   duplicates only if their contents are identical.
+2. Renames the photos =000000.jpg=, =000001.jpg= and so on, starting
+   after the highest number in the tar file.  It never renames a photo
+   over another file.
+3. Adds the photos to the tar file, and checks that it lists them all.
+4. Deletes from the folder the photos it has just saved.
+
+If a step fails, the later ones do not run, so a photo is deleted from
+the folder only after it has been saved.  Step 1 is the exception: it has
+already removed the duplicates.
+
+Duplicates are looked for only within the folder.  A photo that is
+already in the tar file from an earlier session is not noticed; the used
+list is what guards against that.
+
+** Getting photos back
+#+CINDEX: extracting photos
+
+In a terminal, list what is saved:
+: tar -tf ~/Documents/files.tar
+
+Copy all of it into a new folder, leaving the tar file as it is:
+: mkdir ~/Pictures/svurl && tar -xf ~/Documents/files.tar -C ~/Pictures/svurl
+
+Copy out one photo, into the current folder:
+: tar -xf ~/Documents/files.tar 000012.jpg
+
+* Files
+#+CINDEX: files
+#+CINDEX: backup
+
+- =~/Documents/files.tar= :: the photos.
+- =~/Documents/txt-files.tar= :: the three lists, as =saved.txt=,
+  =used.txt= and =hosts.txt=.
+
+Both are created when first needed.  Once =flsave= has run, =files.tar=
+holds the only copy of the photos, so include it in your backups.
+
+To read the lists in Emacs, open =txt-files.tar= like any other file,
+then press =RET= on one of the names.  Make changes with the functions
+in [[*Reading and correcting a list]].
+
+* Problems
+#+CINDEX: errors
+
+** An error about a file that already exists
+#+CINDEX: flsave- files
+
+=Not renaming ...: ... already exists= means that =flsave= stopped rather
+than overwrite a file.  The usual cause is a name that differs only in
+capitals, such as =000012.JPG=.  Nothing has been lost, but some photos
+may now have a number or a name starting with =flsave-=.  Rename or move
+the file that is in the way, then run =flsave= again.
+
+** An error from tar
+#+CINDEX: tar, errors
+#+CINDEX: damaged tar file
+
+If =files.tar= cannot be read, =flsave= stops before renaming anything.
+Move the damaged file somewhere safe before trying again.  A new tar
+file is then started, with numbering from 0.
+
+* The code
+#+CINDEX: source files
+
+- =cl-svurl2.asd= :: the system definition.
+- =src/cl-svurl-package.lisp= :: the package, =cl-svurl=, and the names
+  it exports.
+- =src/cl-svurl-defs.lisp= :: the locations of the folders and files.
+- =src/cl-flsave.lisp= :: saving photos.
+- =src/cl-svurl.lisp= :: the URL lists.
+
+Every exported function has its own help.  In SLY, put the cursor on a
+name and press =C-c C-d d=, or enter for example:
+: (describe 'cl-svurl:flsave)
+
+To change this guide, edit =doc/cl-svurl2.org=, then run =make= in the
+=doc= folder.
+
+* Function index
+:PROPERTIES:
+:INDEX: fn
+:END:
+
+* Concept index
+:PROPERTIES:
+:INDEX: cp
+:END:
