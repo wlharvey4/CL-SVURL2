@@ -14,6 +14,8 @@
         :lolh.utils)
   (:export
    :flsave
-   :svurl))
+   :svurl
+   :used-url
+   :url-status))
 
 ;;; cl-svurl-package.lisp

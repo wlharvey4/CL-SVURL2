@@ -19,15 +19,15 @@
 
 (defsystem "cl-svurl2"
   :description "SVURL implemented in Common Lisp."
-  :version 0.0.2
+  :version "0.0.2"
   :author "wlharvey4"
-  :depends-on ("lolh-utils" "quri")
+  :depends-on ("lolh-utils" "quri" "trivial-file-size")
   :components
   ((:module "src"
     :components
             ((:file "cl-svurl-package")
              (:file "cl-svurl-defs" :depends-on ("cl-svurl-package"))
              (:file "cl-flsave" :depends-on ("cl-svurl-defs" "cl-svurl-package"))
-             (:file "cl-svurl" :depends-on ("cl-svurl-defs" "cl-svurl-package"))))))
+             (:file "cl-svurl" :depends-on ("cl-flsave" "cl-svurl-defs" "cl-svurl-package"))))))
 
 ;;; cl-svurl.asd ends here

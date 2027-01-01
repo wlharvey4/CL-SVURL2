@@ -25,45 +25,45 @@ If :name-only is nil, return absolute namestrings; if t, return file-name only."
 		(t #'identity))))
     (mapcar func files)))
 
+(defun init-txt-tar ()
+  "Create the txt tar file, holding empty `saved', `used' and `hosts'
+files, unless it already exists."
+  (unless (uiop:file-exists-p *txt-tarfile*)
+    (uiop:run-program (list* "touch" *txt-files-names-u*))
+    (update-txt-tar)))
+
 (defun init-tar ()
-  "Create the initial txt tar file with the three index files stored at the beginning:
-- `saved'
-- `used'
-- `hosts'
-and the initial tar file of the files themselves."
-  (eval `(uiop:run-program '("touch" ,@*txt-files-names-u*)))
-  (update-txt-tar)
+  "Create whichever of the two tar files does not exist yet: the txt tar
+file, and the one for the files themselves."
+  (init-txt-tar)
   (unless (uiop:file-exists-p *tarfile*)
-    (eval `(uiop:run-program '("touch" ,*tarfile-name*)))))
+    (uiop:run-program (list "touch" *tarfile-name*))))
 
 (defun update-txt-tar ()
-  (eval `(uiop:run-program '("tar" "-cf" ,*temp-txt-tarfile-name*
-                             "--strip-components=7"
-                             ,@*txt-files-names-u*)))
+  "Save the txt files from the temporary directory into the txt tar file,
+then delete them from the temporary directory."
+  (uiop:run-program (list* "tar" "-cf" *temp-txt-tarfile-name*
+                           "-C" *u-name*
+                           *txt-files-names*))
   (uiop:rename-file-overwriting-target *temp-txt-tarfile-name*
                                        *txt-tarfile-name*)
   (mapc #'uiop:delete-file-if-exists *txt-files-names-u*))
 
 (defun tar-list ()
-  "Start an asynchronous tar process to list all of the files onto a stream."
-  (eval
-   `(uiop:launch-program '("tar" "-tf" ,*tarfile-name*)
-			 :output :stream)))
+  "Return a list of the names in the tar file.  Signal an error if the
+tar file cannot be read, so that numbering never restarts by mistake."
+  (if (zerop (trivial-file-size:file-size-in-octets *tarfile*))
+      nil
+      (uiop:run-program (list "tar" "-tf" *tarfile-name*) :output :lines)))
 
 (defun next-num ()
-  "Determine the next number to use by finding the last file number
-in the tar file and adding 1.  If the tar file does not exist, create
-it and return 0.  Also add the `saved', `hosts' and `used' files at the
-beginning."
-  (unless (uiop:file-exists-p *tarfile*)
-    (init-tar)
-    (return-from next-num 0))
-  (let ((l (uiop:run-program '("tail" "-n" "1")
-                             :input (uiop:process-info-output (tar-list))
-                             :output :string)))
-    (when (string= l "") ; when *tarfile* exists but is empty
-      (return-from next-num 0))
-    (parse-integer l :end 6)))
+  "Determine the next number to use: one more than the highest file number
+in the tar file, or 0 if it holds none.  Create the tar files if needed."
+  (init-tar)
+  (loop for name in (tar-list)
+        for num = (parse-integer name :junk-allowed t)
+        when num maximize (1+ num) into next
+        finally (return (or next 0))))
 
 (defun dedup-files (&key (dir *downloads*) (type *jpg*) (v nil))
   "Remove duplicate files from a directory using lolh-utils:filesz."
@@ -77,50 +77,77 @@ beginning."
 	       (if v (format t "~A deleted...~%" f))))
     (if v (format t "~&Dir ~A has been deduped." dir))))
 
+(defun rename-file-safely (file newfile)
+  "Rename FILE to NEWFILE, but never over an existing file."
+  (when (uiop:file-exists-p newfile)
+    (error "Not renaming ~A: ~A already exists." file newfile))
+  (rename-file file newfile)
+  newfile)
+
 (defun rename-files (&key (dir *downloads*) (type *jpg*) (v nil))
-  "Rename the files in the given directory as numbered files."
+  "Rename the files in the given directory as numbered files.
+Return the list of new pathnames.
+The files are first given temporary names, because a file waiting to be
+renamed may already have a number that another file is about to get."
   (if v (format t "~2&Renaming files in ~A." dir))
-  (let ((files (files-with-type :dir dir :type type)))
-    (loop for file in files
-          for c upfrom (next-num)
-          for newfile = (format nil "~6,'0D.~A" c (string-left-trim "*." type))
-          do (uiop:rename-file-overwriting-target file newfile)
-             (if v (format t "~&Renamed ~A to ~A~%" file newfile)))
-    (if v (format t "~&Dir ~A has been renamed." dir))))
+  (let* ((files (files-with-type :dir dir :type type))
+         (ext (string-left-trim "*." type))
+         (stamp (get-universal-time))
+         (first-num (if files (next-num) 0))
+         (temps (loop for file in files
+                      for n upfrom 0
+                      collect (rename-file-safely
+                               file
+                               (uiop:merge-pathnames*
+                                (format nil "flsave-~D-~6,'0D.~A" stamp n ext)
+                                dir))))
+         (newfiles (loop for temp in temps
+                         for file in files
+                         for c upfrom first-num
+                         for newfile = (uiop:merge-pathnames*
+                                        (format nil "~6,'0D.~A" c ext) dir)
+                         collect (rename-file-safely temp newfile)
+                         do (if v (format t "~&Renamed ~A to ~A~%" file newfile)))))
+    (if v (format t "~&Dir ~A has been renamed." dir))
+    newfiles))
 
-(defun tar-files (&key (dir *downloads*) (type *jpg*) (v nil))
-  "Save files of type into a tar file."
+(defun tar-files (files &key (dir *downloads*) (v nil))
+  "Save FILES, which are all in DIR, into the tar file, and check that the
+tar file lists every one of them."
   (if v (format t "~2&Tarring files in ~A.~%" dir))
-  (let ((files (files-with-type :dir dir :type type :name t :name-only t))
-        (c (format nil "-C~A" *downloads*))
-	(o (if v "-vrf" "-rf")))
-    (eval `(uiop:run-program '("tar" ,o ,*tarfile-name*
-                               "--totals"
-                               ,c
-                               ,@files)
-                             :error-output t))
-    (if v (format t "~&Dir ~A has been tarred." dir))))
+  (let ((names (mapcar #'file-namestring files)))
+    (uiop:run-program (list* "tar" (if v "-vrf" "-rf") *tarfile-name*
+                             "--totals"
+                             "-C" (uiop:native-namestring dir)
+                             names)
+                      :error-output t)
+    (let ((missing (set-difference names (tar-list) :test #'string=)))
+      (when missing
+        (error "Not in ~A after saving: ~{~A~^, ~}" *tarfile-name* missing))))
+  (if v (format t "~&Dir ~A has been tarred." dir)))
 
-(defun delete-files (&key (dir *downloads*) (type *jpg*) (v nil))
-  "Delete all of the files in the directory of type.~%"
-  (if v (format t "~2&Deleting files in ~A." dir))
-  (let ((files (files-with-type :dir dir :type type :name t))
-	(o (if v "-vf" "-f")))
-    (eval `(uiop:run-program '("rm" ,o ,@files)
-			     :output t
-			     :error-output t)))
-  (if v (format t "~&The files ~A~A have been deleted.~2%" dir type)))
+(defun delete-files (files &key (v nil))
+  "Delete FILES, and only those, once they are in the tar file."
+  (dolist (file files)
+    (delete-file file)
+    (if v (format t "~&~A deleted.~%" file))))
 
 (defun flsave (&key (dir *downloads*) (type *jpg*) (v nil))
   "Execute the four procedures to process the files in the directory:
 - dedup
 - rename
 - tar
-- delete"
-  (if v (format t "~&Saving files in ~A." dir))
-  (dedup-files :dir dir :type type :v v)
-  (rename-files :dir dir :type type :v v)
-  (tar-files :dir dir :type type :v v)
-  (delete-files :dir dir :type type :v v))
+- delete
+If any of them fails, the later ones do not run, so a file is deleted
+only after it has been saved.  Return the number of files saved."
+  (let ((dir (uiop:ensure-directory-pathname dir)))
+    (if v (format t "~&Saving files in ~A." dir))
+    (dedup-files :dir dir :type type :v v)
+    (let ((files (rename-files :dir dir :type type :v v)))
+      (cond (files
+             (tar-files files :dir dir :v v)
+             (delete-files files :v v))
+            (t (format t "~&No ~A files in ~A.~%" type dir)))
+      (length files))))
 
 ;;; cl-flsave.lisp ends here
